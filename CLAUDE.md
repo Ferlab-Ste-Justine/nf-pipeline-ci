@@ -47,4 +47,6 @@ actionlint -color   # from the repo root; install shellcheck too so run: blocks 
 
 ## Environment
 
-- `gh` is not installed in the devcontainer; GitHub API calls must be run by the user on the host.
+- `gh` is installed in the devcontainer (`github-cli` feature). Its login lives in the
+  `nf-dev-gh-config` volume and survives rebuilds; if `gh auth status` shows no login, ask the
+  user to run `gh auth login` once.
