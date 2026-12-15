@@ -9,10 +9,12 @@ https://claude.ai/artifact/WuYXHiyjSVzpx4S3pKDTLU
 
 ## Commits and branches
 
-- Commit title format: `<type>: OPSSUP-148 <summary>`, imperative, lowercase after the ticket.
-  Example: `git commit -m "chore: OPSSUP-148 add actionlint workflow and README"`
+- Commit title format: `<type>: BIOINFO-<n> <summary>`, imperative, lowercase after the ticket.
+  Example: `git commit -m "docs: BIOINFO-267 note that gh is installed in the devcontainer"`
 - `<type>` is a Conventional Commits type: `chore`, `ci`, `feat`, `fix`, `docs`, `refactor`, `test`.
-- The ticket is OPSSUP-148 unless the user gives another one.
+- Tickets are `BIOINFO-<n>`. Take the number from the branch name (`feat/BIOINFO-267-dev` →
+  BIOINFO-267); if the branch has none, ask the user. Older commits use OPSSUP-148; don't reuse it.
+- Branch name: `<type>/BIOINFO-<n>-<short-desc>`.
 - Never commit to `main`; branch first, open a PR. One PR per task.
 
 ## Rules for workflows and actions
