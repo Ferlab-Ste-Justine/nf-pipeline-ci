@@ -1,0 +1,66 @@
+name: "Copy test data"
+description: "Download a pipeline's test dataset from S3 into a local directory (data-test/ by default, where conf/test.config expects it)"
+inputs:
+  s3_path:
+    description: "S3 prefix of the test dataset, e.g. s3://ferlab-public-dataset/nextflow/<pipeline>/<version>/data-test"
+    required: true
+  destination:
+    description: "Local directory to copy the dataset into"
+    required: false
+    default: "data-test"
+  aws_access_key_id:
+    description: "AWS access key ID with read access to the test dataset bucket"
+    required: true
+  aws_secret_access_key:
+    description: "AWS secret access key matching aws_access_key_id"
+    required: true
+  aws_region:
+    description: "AWS region of the bucket"
+    required: false
+    default: "ca-central-1"
+outputs:
+  file_count:
+    description: "Number of files in the destination directory after the copy"
+    value: ${{ steps.copy.outputs.file_count }}
+runs:
+  using: "composite"
+  steps:
+    - name: Copy test data from S3
+      id: copy
+      shell: bash
+      # Inputs go through env, never straight into the script, so no input can inject shell code.
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.aws_access_key_id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.aws_secret_access_key }}
+        AWS_DEFAULT_REGION: ${{ inputs.aws_region }}
+        S3_PATH: ${{ inputs.s3_path }}
+        DESTINATION: ${{ inputs.destination }}
+      run: |
+        set -euo pipefail
+
+        if [[ "$S3_PATH" != s3://* ]]; then
+          echo "::error::s3_path must start with s3:// (got: '$S3_PATH')"
+          exit 1
+        fi
+        if [[ -z "$DESTINATION" ]]; then
+          echo "::error::destination must not be empty"
+          exit 1
+        fi
+        # The AWS CLI is preinstalled on GitHub's ubuntu images; a self-hosted runner may lack it.
+        if ! command -v aws >/dev/null; then
+          echo "::error::The AWS CLI is not installed on this runner"
+          exit 1
+        fi
+
+        mkdir -p "$DESTINATION"
+        aws s3 cp "$S3_PATH" "$DESTINATION" --recursive --only-show-errors
+
+        # `aws s3 cp --recursive` exits 0 when the prefix does not exist, so a mistyped path
+        # would otherwise surface later as confusing test failures.
+        file_count=$(find "$DESTINATION" -type f | wc -l)
+        if [[ "$file_count" -eq 0 ]]; then
+          echo "::error::No files found under $S3_PATH"
+          exit 1
+        fi
+        echo "Copied test data from $S3_PATH to $DESTINATION ($file_count files)"
+        echo "file_count=$file_count" >> "$GITHUB_OUTPUT"
