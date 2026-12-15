@@ -15,6 +15,7 @@ This repo holds only CI plumbing. Tests (`*.nf.test`, snapshots, fixtures), `nf-
 | Path | Kind | Purpose |
 | --- | --- | --- |
 | `.github/workflows/actionlint.yml` | Internal | Lints this repo's workflows and actions on every PR. Required check on `main`. |
+| `.github/workflows/self-test.yml` | Internal | Runs the shared actions from the PR against real test data and bad inputs. Its `confirm-pass` job is meant to become a required check. |
 | `actions/copy-test-data` | Composite action | Downloads a pipeline's test dataset from S3 into `data-test/`. |
 
 Shared workflows and actions are added here as they are migrated out of the pipelines

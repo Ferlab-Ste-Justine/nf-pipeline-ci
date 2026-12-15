@@ -24,7 +24,10 @@ https://claude.ai/artifact/WuYXHiyjSVzpx4S3pKDTLU
   `git ls-remote https://github.com/<owner>/<repo> 'refs/tags/<tag>*'` (use the `^{}` line if present).
 - Binaries downloaded in a workflow are pinned by version and verified with `sha256sum --check`.
 - Default to `permissions: contents: read` and `persist-credentials: false` on checkout.
-- Required checks (`actionlint`, and the self-test aggregator once it exists):
+- Every shared action or workflow gets a job in `.github/workflows/self-test.yml` that uses it
+  from the PR (`./actions/...`), with real data and at least one input that must fail; add the
+  job to `confirm-pass`'s `needs`.
+- Required checks (`actionlint`; `confirm-pass` from `self-test.yml` once DevOps adds it):
   - never rename a required job: GitHub waits for the old name and blocks every PR;
   - no `paths:` filter on a required workflow: a skipped workflow never reports;
   - for matrices, require one aggregator job, not each combination.

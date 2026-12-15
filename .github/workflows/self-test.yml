@@ -1,0 +1,121 @@
+# Tests this repo's shared actions as they stand in the PR (uses: ./actions/...).
+# confirm-pass is meant to become a required check: keep its name stable and never
+# add a `paths:` filter (a skipped required check blocks PRs).
+name: self-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # seq-data-validation's dataset: the smallest of the four (2-8 s to copy in its own CI).
+  TEST_DATA_S3_PATH: s3://ferlab-public-dataset/nextflow/seq-data-validation/V1/data-test
+
+jobs:
+  copy-test-data:
+    name: copy-test-data
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # PRs from forks get no secrets; say so instead of failing with an AWS error.
+      - name: Check the AWS secrets are available
+        env:
+          KEY_ID: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+        run: |
+          if [[ -z "$KEY_ID" ]]; then
+            echo "::error::The FERLAB_PUBLIC_DATASET_READ_* secrets are not available to this run (a PR from a fork gets no secrets)"
+            exit 1
+          fi
+
+      - name: "Case 1: copy a real dataset"
+        id: real
+        uses: ./actions/copy-test-data
+        with:
+          s3_path: ${{ env.TEST_DATA_S3_PATH }}
+          destination: data-real
+          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+
+      - name: "Case 1: file_count matches the bucket listing"
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ca-central-1
+          FILE_COUNT: ${{ steps.real.outputs.file_count }}
+        run: |
+          # Objects under the prefix, minus zero-byte "folder" markers (keys ending in /).
+          expected=$(aws s3 ls "${TEST_DATA_S3_PATH}/" --recursive | awk '{print $NF}' | grep -vc '/$' || true)
+          on_disk=$(find data-real -type f | wc -l)
+          echo "bucket listing: $expected  file_count output: $FILE_COUNT  files on disk: $on_disk"
+          if [[ "$expected" -eq 0 || "$FILE_COUNT" != "$expected" || "$on_disk" != "$expected" ]]; then
+            echo "::error::Copied file count does not match the bucket listing"
+            exit 1
+          fi
+
+      - name: "Case 2: mistyped prefix (must fail)"
+        id: mistyped
+        continue-on-error: true
+        uses: ./actions/copy-test-data
+        with:
+          s3_path: ${{ env.TEST_DATA_S3_PATH }}-does-not-exist
+          destination: data-mistyped
+          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+
+      - name: "Case 3: path without s3:// (must fail)"
+        id: no_scheme
+        continue-on-error: true
+        uses: ./actions/copy-test-data
+        with:
+          s3_path: ferlab-public-dataset/nextflow/seq-data-validation/V1/data-test
+          destination: data-no-scheme
+          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+
+      - name: "Cases 2-3: both bad paths failed"
+        env:
+          MISTYPED: ${{ steps.mistyped.outcome }}
+          NO_SCHEME: ${{ steps.no_scheme.outcome }}
+        run: |
+          status=0
+          if [[ "$MISTYPED" != "failure" ]]; then
+            echo "::error::Case 2: a mistyped prefix should fail the action (outcome: $MISTYPED)"
+            status=1
+          fi
+          if [[ "$NO_SCHEME" != "failure" ]]; then
+            echo "::error::Case 3: a path without s3:// should fail the action (outcome: $NO_SCHEME)"
+            status=1
+          fi
+          exit "$status"
+
+  # The single check to make required. New self-test jobs go in `needs`.
+  confirm-pass:
+    name: confirm-pass
+    needs: [copy-test-data]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every self-test job succeeded
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "Job results: $RESULTS"
+          if jq -e 'any(.[]; . != "success")' <<<"$RESULTS" >/dev/null; then
+            echo "::error::At least one self-test job did not succeed"
+            exit 1
+          fi
