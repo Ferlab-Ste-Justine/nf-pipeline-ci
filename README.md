@@ -68,6 +68,7 @@ The nf-core version comes from `nf_core_version` in the pipeline's `.nf-core.yml
 | `max_shards` | number | no | `2` | Maximum number of shards per version and profile. |
 | `nft_version` | string | no | `0.9.2` | nf-test version. |
 | `timeout_minutes` | number | no | `90` | Time limit of each test job. |
+| `min_free_disk_gb` | number | no | `50` | Clean up the runner's disk (2-4 minutes) only when less than this is free. |
 | `pipeline_repository`, `pipeline_ref` | string | no | the caller | Pipeline and commit to test. For this repo's self-test; pipelines leave them empty. |
 
 Secrets: `FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID` and

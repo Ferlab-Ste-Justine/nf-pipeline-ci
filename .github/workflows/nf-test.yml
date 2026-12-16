@@ -38,6 +38,10 @@ on:
         description: "Time limit of each test job"
         type: number
         default: 90
+      min_free_disk_gb:
+        description: "Clean up the runner's disk first when less than this many GB are free"
+        type: number
+        default: 50
       pipeline_repository:
         description: "owner/repo of the pipeline to test. Leave empty to test the caller; this repo's self-test sets it."
         type: string
@@ -145,7 +149,20 @@ jobs:
           aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
           aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
 
+      # The cleanup takes 2-4 minutes per job, and ubuntu-24.04 runners start with about 84 GB free.
+      - name: Check free disk space
+        id: disk
+        env:
+          MIN_FREE_GB: ${{ inputs.min_free_disk_gb }}
+        run: |
+          free_gb=$(df --output=avail -BG . | tail -1 | tr -dc '0-9')
+          echo "$free_gb GB free, cleanup below $MIN_FREE_GB GB"
+          if (( free_gb < MIN_FREE_GB )); then
+            echo "cleanup=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Free disk space
+        if: steps.disk.outputs.cleanup == 'true'
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
 
       - name: Run nf-test
@@ -160,6 +177,10 @@ jobs:
           total_shards: ${{ needs.nf-test-changes.outputs.total_shards }}
           run_all: ${{ env.RUN_ALL }}
           paths: ${{ inputs.paths }}
+
+      - name: Report free disk space after the tests
+        if: always()
+        run: df -h .
 
       # Only a latest-everything leg gets here with a failed nf-test: the others stop above.
       - name: Warn when latest-everything failed
