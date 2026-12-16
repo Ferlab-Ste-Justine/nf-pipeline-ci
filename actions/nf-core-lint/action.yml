@@ -1,0 +1,54 @@
+name: "nf-core pipelines lint"
+description: "Run `nf-core pipelines lint` on the pipeline at the workspace root, with the nf-core version set in its .nf-core.yml. Writes lint_log.txt and lint_results.md there."
+inputs:
+  nextflow_version:
+    description: "Nextflow version, needed by nf-core to read the pipeline config"
+    required: false
+    default: "24.10.5"
+  release:
+    description: "If 'true', add the --release checks (versions must be consistent and not a dev version)"
+    required: false
+    default: "false"
+runs:
+  using: "composite"
+  steps:
+    - name: Read nf_core_version from .nf-core.yml
+      id: version
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=$(sed -nE "s/^nf_core_version:[[:space:]]*[\"']?([^\"'#[:space:]]+).*/\1/p" .nf-core.yml)
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error file=.nf-core.yml::nf_core_version must be set to a release such as 4.1.0 (got: '$version')"
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Install Nextflow
+      uses: nf-core/setup-nextflow@c66f1bfa2dc817ae23f4b34eaa26fa5f1453ca71 # v3.1.0
+      with:
+        version: ${{ inputs.nextflow_version }}
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+
+    - name: Install nf-core
+      shell: bash
+      env:
+        NF_CORE_VERSION: ${{ steps.version.outputs.version }}
+      run: pip install "nf-core==$NF_CORE_VERSION"
+
+    - name: Run nf-core pipelines lint
+      shell: bash
+      env:
+        RELEASE: ${{ inputs.release }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        args=(--dir "$GITHUB_WORKSPACE" --markdown lint_results.md)
+        if [[ "$RELEASE" == "true" ]]; then
+          args+=(--release)
+        fi
+        nf-core -l lint_log.txt pipelines lint "${args[@]}"
