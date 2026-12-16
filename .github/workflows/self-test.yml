@@ -1,4 +1,6 @@
-# Tests this repo's shared actions as they stand in the PR (uses: ./actions/...).
+# Tests this repo's shared actions and workflows as they stand in the PR, on real pipelines
+# checked out at a fixed commit. A job that calls a reusable workflow cannot be marked as
+# expected to fail, so the must-fail cases test the composite actions those workflows use.
 # confirm-pass is meant to become a required check: keep its name stable and never
 # add a `paths:` filter (a skipped required check blocks PRs).
 name: self-test
@@ -102,10 +104,134 @@ jobs:
           fi
           exit "$status"
 
+  # The reusable workflow on a pipeline whose lint is green.
+  linting:
+    name: linting
+    uses: ./.github/workflows/linting.yml
+    with:
+      pipeline_repository: Ferlab-Ste-Justine/cnv-post-processing
+      pipeline_ref: a3b2a66c71339e56f43b26ef2575e5cf67fd71ee # v2.0.0
+
+  nf-core-lint-failures:
+    name: nf-core-lint-failures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out a pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ferlab-Ste-Justine/cnv-post-processing
+          ref: a3b2a66c71339e56f43b26ef2575e5cf67fd71ee # v2.0.0
+          persist-credentials: false
+
+      - name: Check out the shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .nf-pipeline-ci
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Break the pipeline (remove CHANGELOG.md)
+        run: rm CHANGELOG.md
+
+      - name: "Case 1: pipeline with a missing file (must fail)"
+        id: missing_file
+        continue-on-error: true
+        uses: ./.nf-pipeline-ci/actions/nf-core-lint
+
+      - name: Remove nf_core_version from .nf-core.yml
+        run: sed -i '/^nf_core_version:/d' .nf-core.yml
+
+      - name: "Case 2: no nf_core_version (must fail)"
+        id: no_version
+        continue-on-error: true
+        uses: ./.nf-pipeline-ci/actions/nf-core-lint
+
+      - name: "Cases 1-2: both failed, case 1 because of the missing file"
+        env:
+          MISSING_FILE: ${{ steps.missing_file.outcome }}
+          NO_VERSION: ${{ steps.no_version.outcome }}
+        run: |
+          echo "case 1: $MISSING_FILE, case 2: $NO_VERSION"
+          [[ "$MISSING_FILE" == "failure" && "$NO_VERSION" == "failure" ]]
+          grep -F 'File not found' lint_results.md | grep -F CHANGELOG.md
+
+  # The reusable workflow end to end: S3 data, two shards, one Nextflow version, 6 short tests.
+  nf-test:
+    name: nf-test
+    uses: ./.github/workflows/nf-test.yml
+    with:
+      pipeline_repository: Ferlab-Ste-Justine/seq-data-validation
+      pipeline_ref: 043a5b568a0ec63efebec197862011fd044efa37
+      test_data_s3_path: s3://ferlab-public-dataset/nextflow/seq-data-validation/V1/data-test
+      paths: modules/local/rename_fastq modules/local/seqfu/check
+      nxf_versions: '["25.10.4"]'
+    secrets: inherit
+
+  nf-test-failures:
+    name: nf-test-failures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out a pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ferlab-Ste-Justine/seq-data-validation
+          ref: 043a5b568a0ec63efebec197862011fd044efa37
+          persist-credentials: false
+
+      - name: Check out the shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .nf-pipeline-ci
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - name: "Case 1: get-shards with a path that has no tests (must fail)"
+        id: no_tests
+        continue-on-error: true
+        uses: ./.nf-pipeline-ci/actions/get-shards
+        with:
+          max_shards: 2
+          nft_version: "0.9.2"
+          paths: modules/local/does_not_exist
+
+      - name: Break a test (expect the wrong file name)
+        run: |
+          sed -i "s/'S001.quickcheck.txt'/'wrong-name.txt'/" modules/local/samtools/quickcheck/tests/main.nf.test
+          ! git diff --quiet
+
+      - name: "Case 2: nf-test with a failing test (must fail)"
+        id: failing_test
+        continue-on-error: true
+        uses: ./.nf-pipeline-ci/actions/nf-test
+        with:
+          nextflow_version: "25.10.4"
+          nft_version: "0.9.2"
+          paths: modules/local/samtools/quickcheck
+
+      # One of the three tests does not check the file name: it must still pass, which shows the
+      # tests really ran and case 2 did not fail for another reason.
+      - name: "Cases 1-2: both failed, case 2 because of the broken tests only"
+        env:
+          NO_TESTS: ${{ steps.no_tests.outcome }}
+          FAILING_TEST: ${{ steps.failing_test.outcome }}
+        run: |
+          echo "case 1: $NO_TESTS, case 2: $FAILING_TEST"
+          cat test.tap
+          [[ "$NO_TESTS" == "failure" && "$FAILING_TEST" == "failure" ]]
+          [[ "$(grep -c '^not ok ' test.tap)" -eq 2 && "$(grep -c '^ok ' test.tap)" -eq 1 ]]
+
   # The single check to make required. New self-test jobs go in `needs`.
   confirm-pass:
     name: confirm-pass
-    needs: [copy-test-data]
+    needs: [copy-test-data, linting, nf-core-lint-failures, nf-test, nf-test-failures]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
