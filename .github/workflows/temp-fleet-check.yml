@@ -1,5 +1,7 @@
-# TEMPORARY: one-off comparison of the shared pieces with the pipelines' own CI. Delete before
+# TEMPORARY: one-off runs of the pipelines' full suites through the shared workflow. Delete before
 # merging PR #2. Not part of confirm-pass.
+# Earlier runs (commit 397ac1f): both copy-test-data versions give identical files in the four
+# pipelines, and failing tests turn confirm-pass red.
 name: temp-fleet-check
 
 on:
@@ -10,11 +12,9 @@ permissions:
   contents: read
 
 jobs:
-  # Same files from each pipeline's own copy-test-data action and from the shared one?
-  compare-copy:
-    name: compare-copy (${{ matrix.pipeline }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  # Full suites without disk cleanup: do they pass, and how much disk do they use?
+  full:
+    name: full (${{ matrix.pipeline }})
     strategy:
       fail-fast: false
       matrix:
@@ -23,58 +23,25 @@ jobs:
           - { pipeline: cnv-post-processing, data: V2, ref: a3b2a66c71339e56f43b26ef2575e5cf67fd71ee }
           - { pipeline: quality-control-pipeline, data: V1, ref: 7324b3ba5a1678dc14873dfd1ae7159322beff1b }
           - { pipeline: seq-data-validation, data: V1, ref: 043a5b568a0ec63efebec197862011fd044efa37 }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Ferlab-Ste-Justine/${{ matrix.pipeline }}
-          ref: ${{ matrix.ref }}
-          path: pipeline
-          persist-credentials: false
-      - name: Copy with the pipeline's action
-        uses: ./pipeline/.github/actions/copy-test-data
-        with:
-          destination: data-old
-          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
-          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
-      - name: Copy with the shared action
-        id: new
-        uses: ./actions/copy-test-data
-        with:
-          s3_path: s3://ferlab-public-dataset/nextflow/${{ matrix.pipeline }}/${{ matrix.data }}/data-test
-          destination: data-new
-          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
-          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
-      - name: Compare
-        env:
-          FILE_COUNT: ${{ steps.new.outputs.file_count }}
-        run: |
-          diff -r data-old data-new
-          echo "identical: $FILE_COUNT files, $(du -sh data-new | cut -f1)"
-
-  # CNV's whole suite through the shared workflow, to compare with its own v2.0.0 runs.
-  cnv-full:
-    name: cnv-full
     uses: ./.github/workflows/nf-test.yml
     with:
-      pipeline_repository: Ferlab-Ste-Justine/cnv-post-processing
-      pipeline_ref: a3b2a66c71339e56f43b26ef2575e5cf67fd71ee
-      test_data_s3_path: s3://ferlab-public-dataset/nextflow/cnv-post-processing/V2/data-test
+      pipeline_repository: Ferlab-Ste-Justine/${{ matrix.pipeline }}
+      pipeline_ref: ${{ matrix.ref }}
+      test_data_s3_path: s3://ferlab-public-dataset/nextflow/${{ matrix.pipeline }}/${{ matrix.data }}/data-test
       run_all: true
+      nxf_versions: '["25.10.4"]'
     secrets: inherit
 
-  # EXPECTED RED: the newest Nextflow, named explicitly, so its failures are not tolerated.
-  # Shows that failing tests turn nf-test.yml's confirm-pass red.
-  expected-red:
-    name: expected-red
+  # A threshold no runner meets, so the cleanup must run.
+  forced-cleanup:
+    name: forced-cleanup
     uses: ./.github/workflows/nf-test.yml
     with:
       pipeline_repository: Ferlab-Ste-Justine/seq-data-validation
       pipeline_ref: 043a5b568a0ec63efebec197862011fd044efa37
       test_data_s3_path: s3://ferlab-public-dataset/nextflow/seq-data-validation/V1/data-test
       paths: modules/local/samtools/quickcheck
-      nxf_versions: '["26.10.8"]'
+      nxf_versions: '["25.10.4"]'
       max_shards: 1
+      min_free_disk_gb: 1000
     secrets: inherit
