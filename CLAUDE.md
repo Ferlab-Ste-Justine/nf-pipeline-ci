@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Shared CI for the Ferlab Nextflow pipelines (snv-post-processing, cnv-post-processing,
-quality-control-pipeline): reusable workflows (`on: workflow_call`) and composite actions only.
+quality-control-pipeline, seq-data-validation): reusable workflows (`on: workflow_call`) and composite actions only.
 Tests, snapshots, fixtures, `nf-test.config` and `conf/test*.config` stay in each pipeline repo.
 
 Roadmap and task list: "Pipeline fleet testing roadmap" doc,
@@ -26,7 +26,10 @@ https://claude.ai/artifact/WuYXHiyjSVzpx4S3pKDTLU
 - Default to `permissions: contents: read` and `persist-credentials: false` on checkout.
 - Every shared action or workflow gets a job in `.github/workflows/self-test.yml` that uses it
   from the PR (`./actions/...`), with real data and at least one input that must fail; add the
-  job to `confirm-pass`'s `needs`.
+  job to `confirm-pass`'s `needs`. A job that calls a reusable workflow cannot be marked as
+  expected to fail, so put its logic in a composite action and test the bad input there.
+- Inside a reusable workflow, `uses: ./...` resolves in the caller's checkout. To use this repo's
+  actions, check it out at `job.workflow_sha` into `.nf-pipeline-ci` first (see `nf-test.yml`).
 - Required checks (`actionlint`; `confirm-pass` from `self-test.yml` once DevOps adds it):
   - never rename a required job: GitHub waits for the old name and blocks every PR;
   - no `paths:` filter on a required workflow: a skipped workflow never reports;
