@@ -168,10 +168,11 @@ jobs:
       nxf_versions: '["25.10.4"]'
     secrets: inherit
 
-  nf-test-failures:
-    name: nf-test-failures
+  # get-shards and nf-test get one job each: setup-nf-test cannot install twice in the same job.
+  get-shards-failures:
+    name: get-shards-failures
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - name: Check out a pipeline
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -193,7 +194,7 @@ jobs:
           java-version: "17"
           distribution: temurin
 
-      - name: "Case 1: get-shards with a path that has no tests (must fail)"
+      - name: "Path that has no tests (must fail)"
         id: no_tests
         continue-on-error: true
         uses: ./.nf-pipeline-ci/actions/get-shards
@@ -202,12 +203,40 @@ jobs:
           nft_version: "0.9.2"
           paths: modules/local/does_not_exist
 
+      # nf-test itself exits 0 here, so a failure after the plugins loaded comes from our check.
+      - name: It failed after nf-test and its plugins were installed
+        env:
+          NO_TESTS: ${{ steps.no_tests.outcome }}
+        run: |
+          echo "outcome: $NO_TESTS"
+          [[ "$NO_TESTS" == "failure" ]]
+          ls .nf-test/plugins/nft-utils
+
+  nf-test-failures:
+    name: nf-test-failures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out a pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ferlab-Ste-Justine/seq-data-validation
+          ref: 043a5b568a0ec63efebec197862011fd044efa37
+          persist-credentials: false
+
+      - name: Check out the shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .nf-pipeline-ci
+          sparse-checkout: actions
+          persist-credentials: false
+
       - name: Break a test (expect the wrong file name)
         run: |
           sed -i "s/'S001.quickcheck.txt'/'wrong-name.txt'/" modules/local/samtools/quickcheck/tests/main.nf.test
           ! git diff --quiet
 
-      - name: "Case 2: nf-test with a failing test (must fail)"
+      - name: "Failing test (must fail)"
         id: failing_test
         continue-on-error: true
         uses: ./.nf-pipeline-ci/actions/nf-test
@@ -217,21 +246,20 @@ jobs:
           paths: modules/local/samtools/quickcheck
 
       # One of the three tests does not check the file name: it must still pass, which shows the
-      # tests really ran and case 2 did not fail for another reason.
-      - name: "Cases 1-2: both failed, case 2 because of the broken tests only"
+      # tests really ran and the action did not fail for another reason.
+      - name: It failed because of the two broken tests only
         env:
-          NO_TESTS: ${{ steps.no_tests.outcome }}
           FAILING_TEST: ${{ steps.failing_test.outcome }}
         run: |
-          echo "case 1: $NO_TESTS, case 2: $FAILING_TEST"
+          echo "outcome: $FAILING_TEST"
           cat test.tap
-          [[ "$NO_TESTS" == "failure" && "$FAILING_TEST" == "failure" ]]
+          [[ "$FAILING_TEST" == "failure" ]]
           [[ "$(grep -c '^not ok ' test.tap)" -eq 2 && "$(grep -c '^ok ' test.tap)" -eq 1 ]]
 
   # The single check to make required. New self-test jobs go in `needs`.
   confirm-pass:
     name: confirm-pass
-    needs: [copy-test-data, linting, nf-core-lint-failures, nf-test, nf-test-failures]
+    needs: [copy-test-data, linting, nf-core-lint-failures, nf-test, get-shards-failures, nf-test-failures]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
