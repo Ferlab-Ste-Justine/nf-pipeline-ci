@@ -1,0 +1,80 @@
+# TEMPORARY: one-off comparison of the shared pieces with the pipelines' own CI. Delete before
+# merging PR #2. Not part of confirm-pass.
+name: temp-fleet-check
+
+on:
+  pull_request:
+    paths: [.github/workflows/temp-fleet-check.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  # Same files from each pipeline's own copy-test-data action and from the shared one?
+  compare-copy:
+    name: compare-copy (${{ matrix.pipeline }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pipeline: snv-post-processing, data: V8, ref: c5d3a3f4928d9a9fefd57ad90d56a88984466ee8 }
+          - { pipeline: cnv-post-processing, data: V2, ref: a3b2a66c71339e56f43b26ef2575e5cf67fd71ee }
+          - { pipeline: quality-control-pipeline, data: V1, ref: 7324b3ba5a1678dc14873dfd1ae7159322beff1b }
+          - { pipeline: seq-data-validation, data: V1, ref: 043a5b568a0ec63efebec197862011fd044efa37 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ferlab-Ste-Justine/${{ matrix.pipeline }}
+          ref: ${{ matrix.ref }}
+          path: pipeline
+          persist-credentials: false
+      - name: Copy with the pipeline's action
+        uses: ./pipeline/.github/actions/copy-test-data
+        with:
+          destination: data-old
+          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+      - name: Copy with the shared action
+        id: new
+        uses: ./actions/copy-test-data
+        with:
+          s3_path: s3://ferlab-public-dataset/nextflow/${{ matrix.pipeline }}/${{ matrix.data }}/data-test
+          destination: data-new
+          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+      - name: Compare
+        env:
+          FILE_COUNT: ${{ steps.new.outputs.file_count }}
+        run: |
+          diff -r data-old data-new
+          echo "identical: $FILE_COUNT files, $(du -sh data-new | cut -f1)"
+
+  # CNV's whole suite through the shared workflow, to compare with its own v2.0.0 runs.
+  cnv-full:
+    name: cnv-full
+    uses: ./.github/workflows/nf-test.yml
+    with:
+      pipeline_repository: Ferlab-Ste-Justine/cnv-post-processing
+      pipeline_ref: a3b2a66c71339e56f43b26ef2575e5cf67fd71ee
+      test_data_s3_path: s3://ferlab-public-dataset/nextflow/cnv-post-processing/V2/data-test
+      run_all: true
+    secrets: inherit
+
+  # EXPECTED RED: the newest Nextflow, named explicitly, so its failures are not tolerated.
+  # Shows that failing tests turn nf-test.yml's confirm-pass red.
+  expected-red:
+    name: expected-red
+    uses: ./.github/workflows/nf-test.yml
+    with:
+      pipeline_repository: Ferlab-Ste-Justine/seq-data-validation
+      pipeline_ref: 043a5b568a0ec63efebec197862011fd044efa37
+      test_data_s3_path: s3://ferlab-public-dataset/nextflow/seq-data-validation/V1/data-test
+      paths: modules/local/samtools/quickcheck
+      nxf_versions: '["26.10.8"]'
+      max_shards: 1
+    secrets: inherit
