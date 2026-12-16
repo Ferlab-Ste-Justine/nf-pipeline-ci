@@ -1,0 +1,87 @@
+name: "Get nf-test shards"
+description: "Count the nf-test tests to run and split them into shards. Expects the pipeline at the workspace root and Java 17+."
+inputs:
+  max_shards:
+    description: "Maximum number of shards"
+    required: true
+  nft_version:
+    description: "nf-test version"
+    required: true
+  run_all:
+    description: "If 'true', count every test instead of only those affected since HEAD^"
+    required: false
+    default: "false"
+  paths:
+    description: "Test files or directories to count, separated by spaces. Setting it implies run_all for those paths."
+    required: false
+    default: ""
+outputs:
+  shard:
+    description: "JSON array of shard numbers, e.g. [\"1\",\"2\"]; [] when there is nothing to test"
+    value: ${{ steps.shards.outputs.shard }}
+  total_shards:
+    description: "Number of shards; 0 when there is nothing to test"
+    value: ${{ steps.shards.outputs.total_shards }}
+runs:
+  using: "composite"
+  steps:
+    - name: Install nf-test
+      uses: nf-core/setup-nf-test@4069fbbaabe94c08faba4ad261bfa88225ba133f # v2.1.0
+      with:
+        version: ${{ inputs.nft_version }}
+
+    - name: Download the nf-test plugins
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../nf-test/fetch-plugins.sh"
+
+    - name: Count tests and compute shards
+      id: shards
+      shell: bash
+      env:
+        MAX_SHARDS: ${{ inputs.max_shards }}
+        RUN_ALL: ${{ inputs.run_all }}
+        TEST_PATHS: ${{ inputs.paths }}
+      run: |
+        set -euo pipefail
+        read -r -d '' -a paths <<<"$TEST_PATHS" || true
+
+        # nf-test ignores paths when --changed-since is set, so the two are never combined.
+        args=(--profile +docker --dry-run --ci)
+        everything=true
+        if [[ "$RUN_ALL" != "true" && ${#paths[@]} -eq 0 ]]; then
+          args+=(--changed-since HEAD^)
+          everything=false
+        fi
+
+        if ! output=$(nf-test test "${args[@]}" ${paths[@]+"${paths[@]}"} 2>&1); then
+          echo "$output"
+          echo "::error::nf-test --dry-run failed"
+          exit 1
+        fi
+        echo "$output"
+
+        # "Nothing to do" when no file changed matters to nf-test, "No tests to execute" when
+        # files changed but no test depends on them.
+        if grep -qE 'No tests to execute|Nothing to do' <<<"$output"; then
+          # Normal when a PR touches nothing that is tested; a mistake otherwise.
+          if [[ "$everything" == "true" ]]; then
+            echo "::error::nf-test found no tests (paths: '${TEST_PATHS:-all}')"
+            exit 1
+          fi
+          count=0
+        else
+          # Never fall back to 0 here: every test would be skipped and the check would be green.
+          count=$(sed -n 's/.*Executed \([0-9][0-9]*\) tests\{0,1\}.*/\1/p' <<<"$output" | tail -1)
+          if [[ -z "$count" ]]; then
+            echo "::error::Could not read the number of tests from the nf-test output"
+            exit 1
+          fi
+        fi
+
+        total=$(( count < MAX_SHARDS ? count : MAX_SHARDS ))
+        shard=$(seq 1 "$total" | jq -R . | jq -cs .)
+        echo "$count tests to run in $total shards: $shard"
+        {
+          echo "shard=$shard"
+          echo "total_shards=$total"
+        } >> "$GITHUB_OUTPUT"
