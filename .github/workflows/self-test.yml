@@ -1,0 +1,275 @@
+# Tests this repo's shared actions and workflows as they stand in the PR, on real pipelines
+# checked out at a fixed commit. A job that calls a reusable workflow cannot be marked as
+# expected to fail, so the must-fail cases test the composite actions those workflows use.
+# confirm-pass is meant to become a required check: keep its name stable and never
+# add a `paths:` filter (a skipped required check blocks PRs).
+name: self-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # seq-data-validation's dataset: the smallest of the four (2-8 s to copy in its own CI).
+  TEST_DATA_S3_PATH: s3://ferlab-public-dataset/nextflow/seq-data-validation/V1/data-test
+
+jobs:
+  copy-test-data:
+    name: copy-test-data
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # PRs from forks get no secrets; say so instead of failing with an AWS error.
+      - name: Check the AWS secrets are available
+        env:
+          KEY_ID: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+        run: |
+          if [[ -z "$KEY_ID" ]]; then
+            echo "::error::The FERLAB_PUBLIC_DATASET_READ_* secrets are not available to this run (a PR from a fork gets no secrets)"
+            exit 1
+          fi
+
+      - name: "Case 1: copy a real dataset"
+        id: real
+        uses: ./actions/copy-test-data
+        with:
+          s3_path: ${{ env.TEST_DATA_S3_PATH }}
+          destination: data-real
+          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+
+      - name: "Case 1: file_count matches the bucket listing"
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ca-central-1
+          FILE_COUNT: ${{ steps.real.outputs.file_count }}
+        run: |
+          # Objects under the prefix, minus zero-byte "folder" markers (keys ending in /).
+          expected=$(aws s3 ls "${TEST_DATA_S3_PATH}/" --recursive | awk '{print $NF}' | grep -vc '/$' || true)
+          on_disk=$(find data-real -type f | wc -l)
+          echo "bucket listing: $expected  file_count output: $FILE_COUNT  files on disk: $on_disk"
+          if [[ "$expected" -eq 0 || "$FILE_COUNT" != "$expected" || "$on_disk" != "$expected" ]]; then
+            echo "::error::Copied file count does not match the bucket listing"
+            exit 1
+          fi
+
+      - name: "Case 2: mistyped prefix (must fail)"
+        id: mistyped
+        continue-on-error: true
+        uses: ./actions/copy-test-data
+        with:
+          s3_path: ${{ env.TEST_DATA_S3_PATH }}-does-not-exist
+          destination: data-mistyped
+          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+
+      - name: "Case 3: path without s3:// (must fail)"
+        id: no_scheme
+        continue-on-error: true
+        uses: ./actions/copy-test-data
+        with:
+          s3_path: ferlab-public-dataset/nextflow/seq-data-validation/V1/data-test
+          destination: data-no-scheme
+          aws_access_key_id: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_ACCESS_KEY_ID }}
+          aws_secret_access_key: ${{ secrets.FERLAB_PUBLIC_DATASET_READ_AWS_SECRET_ACCESS_KEY }}
+
+      - name: "Cases 2-3: both bad paths failed"
+        env:
+          MISTYPED: ${{ steps.mistyped.outcome }}
+          NO_SCHEME: ${{ steps.no_scheme.outcome }}
+        run: |
+          status=0
+          if [[ "$MISTYPED" != "failure" ]]; then
+            echo "::error::Case 2: a mistyped prefix should fail the action (outcome: $MISTYPED)"
+            status=1
+          fi
+          if [[ "$NO_SCHEME" != "failure" ]]; then
+            echo "::error::Case 3: a path without s3:// should fail the action (outcome: $NO_SCHEME)"
+            status=1
+          fi
+          exit "$status"
+
+  # The reusable workflow on a pipeline whose lint is green.
+  linting:
+    name: linting
+    uses: ./.github/workflows/linting.yml
+    with:
+      pipeline_repository: Ferlab-Ste-Justine/cnv-post-processing
+      pipeline_ref: a3b2a66c71339e56f43b26ef2575e5cf67fd71ee # v2.0.0
+
+  nf-core-lint-failures:
+    name: nf-core-lint-failures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out a pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ferlab-Ste-Justine/cnv-post-processing
+          ref: a3b2a66c71339e56f43b26ef2575e5cf67fd71ee # v2.0.0
+          persist-credentials: false
+
+      - name: Check out the shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .nf-pipeline-ci
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Break the pipeline (remove CHANGELOG.md)
+        run: rm CHANGELOG.md
+
+      - name: "Case 1: pipeline with a missing file (must fail)"
+        id: missing_file
+        continue-on-error: true
+        uses: ./.nf-pipeline-ci/actions/nf-core-lint
+
+      - name: Remove nf_core_version from .nf-core.yml
+        run: sed -i '/^nf_core_version:/d' .nf-core.yml
+
+      - name: "Case 2: no nf_core_version (must fail)"
+        id: no_version
+        continue-on-error: true
+        uses: ./.nf-pipeline-ci/actions/nf-core-lint
+
+      - name: "Cases 1-2: both failed, case 1 because of the missing file"
+        env:
+          MISSING_FILE: ${{ steps.missing_file.outcome }}
+          NO_VERSION: ${{ steps.no_version.outcome }}
+        run: |
+          echo "case 1: $MISSING_FILE, case 2: $NO_VERSION"
+          [[ "$MISSING_FILE" == "failure" && "$NO_VERSION" == "failure" ]]
+          grep -F 'File not found' lint_results.md | grep -F CHANGELOG.md
+
+  # The reusable workflow end to end: S3 data, two shards, one Nextflow version, 6 short tests.
+  nf-test:
+    name: nf-test
+    uses: ./.github/workflows/nf-test.yml
+    with:
+      pipeline_repository: Ferlab-Ste-Justine/seq-data-validation
+      pipeline_ref: 043a5b568a0ec63efebec197862011fd044efa37
+      test_data_s3_path: s3://ferlab-public-dataset/nextflow/seq-data-validation/V1/data-test
+      paths: modules/local/rename_fastq modules/local/seqfu/check
+      nxf_versions: '["25.10.4"]'
+    secrets: inherit
+
+  # get-shards and nf-test get one job each: setup-nf-test cannot install twice in the same job.
+  get-shards-failures:
+    name: get-shards-failures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out a pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ferlab-Ste-Justine/seq-data-validation
+          ref: 043a5b568a0ec63efebec197862011fd044efa37
+          persist-credentials: false
+
+      - name: Check out the shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .nf-pipeline-ci
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: "17"
+          distribution: temurin
+
+      - name: "Path that has no tests (must fail)"
+        id: no_tests
+        continue-on-error: true
+        uses: ./.nf-pipeline-ci/actions/get-shards
+        with:
+          max_shards: 2
+          nft_version: "0.9.2"
+          paths: modules/local/does_not_exist
+
+      # nf-test itself exits 0 here, so a failure after the plugins loaded comes from our check.
+      - name: It failed after nf-test and its plugins were installed
+        env:
+          NO_TESTS: ${{ steps.no_tests.outcome }}
+        run: |
+          echo "outcome: $NO_TESTS"
+          [[ "$NO_TESTS" == "failure" ]]
+          ls .nf-test/plugins/nft-utils
+
+  nf-test-failures:
+    name: nf-test-failures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out a pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Ferlab-Ste-Justine/seq-data-validation
+          ref: 043a5b568a0ec63efebec197862011fd044efa37
+          persist-credentials: false
+
+      - name: Check out the shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: .nf-pipeline-ci
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Break a test (expect the wrong file name)
+        run: |
+          sed -i "s/'S001.quickcheck.txt'/'wrong-name.txt'/" modules/local/samtools/quickcheck/tests/main.nf.test
+          ! git diff --quiet
+
+      - name: "Failing test (must fail)"
+        id: failing_test
+        continue-on-error: true
+        uses: ./.nf-pipeline-ci/actions/nf-test
+        with:
+          nextflow_version: "25.10.4"
+          nft_version: "0.9.2"
+          paths: modules/local/samtools/quickcheck
+
+      # One of the three tests does not check the file name: it must still pass, which shows the
+      # tests really ran and the action did not fail for another reason.
+      - name: It failed because of the two broken tests only
+        env:
+          FAILING_TEST: ${{ steps.failing_test.outcome }}
+        run: |
+          echo "outcome: $FAILING_TEST"
+          cat test.tap
+          [[ "$FAILING_TEST" == "failure" ]]
+          [[ "$(grep -c '^not ok ' test.tap)" -eq 2 && "$(grep -c '^ok ' test.tap)" -eq 1 ]]
+
+  # The single check to make required. New self-test jobs go in `needs`.
+  confirm-pass:
+    name: confirm-pass
+    needs: [copy-test-data, linting, nf-core-lint-failures, nf-test, get-shards-failures, nf-test-failures]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every self-test job succeeded
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "Job results: $RESULTS"
+          if jq -e 'any(.[]; . != "success")' <<<"$RESULTS" >/dev/null; then
+            echo "::error::At least one self-test job did not succeed"
+            exit 1
+          fi

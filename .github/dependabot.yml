@@ -1,6 +1,8 @@
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    directories:
+      - / # .github/workflows
+      - /actions/* # composite actions, not covered by /
     schedule:
       interval: weekly

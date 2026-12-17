@@ -1,0 +1,83 @@
+# Reusable workflow: pre-commit and nf-core lint on a pipeline. Called by the pipelines' own
+# linting.yml; inputs are documented in the README.
+name: linting
+
+on:
+  workflow_call:
+    inputs:
+      nextflow_version:
+        description: "Nextflow version used by nf-core lint"
+        type: string
+        default: "24.10.5"
+      pipeline_repository:
+        description: "owner/repo of the pipeline to lint. Leave empty to lint the caller; this repo's self-test sets it."
+        type: string
+        default: ""
+      pipeline_ref:
+        description: "Commit to check out. Leave empty for the one that triggered the run."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  pre-commit:
+    name: pre-commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.pipeline_repository || github.repository }}
+          ref: ${{ inputs.pipeline_ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Run pre-commit
+        run: |
+          pip install pre-commit==4.7.0
+          pre-commit run --all-files --show-diff-on-failure
+
+  nf-core:
+    name: nf-core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the pipeline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.pipeline_repository || github.repository }}
+          ref: ${{ inputs.pipeline_ref }}
+          persist-credentials: false
+
+      # `uses: ./...` resolves inside the pipeline checked out above, so fetch this repo's
+      # actions next to it, at the same commit as this workflow file.
+      - name: Check out the shared actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .nf-pipeline-ci
+          sparse-checkout: actions
+          persist-credentials: false
+
+      - name: Run nf-core pipelines lint
+        uses: ./.nf-pipeline-ci/actions/nf-core-lint
+        with:
+          nextflow_version: ${{ inputs.nextflow_version }}
+          release: ${{ github.base_ref == 'main' || github.base_ref == 'master' }}
+
+      - name: Upload the lint logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linting-logs
+          path: |
+            lint_log.txt
+            lint_results.md

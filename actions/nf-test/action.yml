@@ -1,0 +1,95 @@
+name: "Run nf-test"
+description: "Install Nextflow and nf-test, run one shard of the tests and write a results table to the job summary. Expects the pipeline at the workspace root."
+inputs:
+  nextflow_version:
+    description: "Nextflow version, e.g. 24.10.5 or latest-everything"
+    required: true
+  nft_version:
+    description: "nf-test version"
+    required: true
+  profile:
+    description: "Nextflow profile added to the one in nf-test.config"
+    required: false
+    default: "docker"
+  shard:
+    description: "Shard to run, from 1 to total_shards"
+    required: false
+    default: "1"
+  total_shards:
+    description: "Number of shards (NOT the number of matrix jobs)"
+    required: false
+    default: "1"
+  run_all:
+    description: "If 'true', run every test instead of only those affected since HEAD^"
+    required: false
+    default: "false"
+  paths:
+    description: "Test files or directories to run, separated by spaces. Setting it implies run_all for those paths."
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    # Also installs Java 17, which nf-test needs.
+    - name: Install Nextflow
+      uses: nf-core/setup-nextflow@c66f1bfa2dc817ae23f4b34eaa26fa5f1453ca71 # v3.1.0
+      with:
+        version: ${{ inputs.nextflow_version }}
+
+    - name: Set up Python
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+
+    - name: Install nf-test
+      uses: nf-core/setup-nf-test@4069fbbaabe94c08faba4ad261bfa88225ba133f # v2.1.0
+      with:
+        version: ${{ inputs.nft_version }}
+        install-pdiff: true
+
+    - name: Download the nf-test plugins
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/fetch-plugins.sh"
+
+    - name: Run nf-test
+      shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+        SHARD: ${{ inputs.shard }}/${{ inputs.total_shards }}
+        RUN_ALL: ${{ inputs.run_all }}
+        TEST_PATHS: ${{ inputs.paths }}
+      run: |
+        set -euo pipefail
+        rm -f test.tap
+        read -r -d '' -a paths <<<"$TEST_PATHS" || true
+
+        # Same selection as actions/get-shards: keep the two in sync.
+        args=(--profile="+$PROFILE" --ci --verbose --tap=test.tap --shard "$SHARD")
+        if [[ "$RUN_ALL" != "true" && ${#paths[@]} -eq 0 ]]; then
+          args+=(--changed-since HEAD^)
+        fi
+        nf-test test "${args[@]}" ${paths[@]+"${paths[@]}"}
+
+    - name: Write the results table
+      if: always()
+      shell: bash
+      env:
+        LABEL: ${{ inputs.profile }} | ${{ inputs.nextflow_version }} | ${{ inputs.shard }}/${{ inputs.total_shards }}
+      run: |
+        set -euo pipefail
+        {
+          echo "### nf-test: $LABEL"
+          echo
+          if [[ -f test.tap ]]; then
+            passed=$(grep -c '^ok ' test.tap || true)
+            failed=$(grep -c '^not ok ' test.tap || true)
+            echo "$passed passed, $failed failed"
+            echo
+            echo "| Status | Test |"
+            echo "| :---: | --- |"
+            sed -nE 's/\|/\\|/g; s/^ok [0-9]+ (- )?(.*)$/| ✅ | \2 |/p; s/^not ok [0-9]+ (- )?(.*)$/| ❌ | \2 |/p' test.tap
+          else
+            echo "⚠️ No test results: nf-test stopped before running the tests."
+          fi
+          echo
+        } >> "$GITHUB_STEP_SUMMARY"
