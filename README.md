@@ -21,8 +21,8 @@ This repo holds only CI plumbing. Tests (`*.nf.test`, snapshots, fixtures), `nf-
 | `actions/copy-test-data` | Composite action | Downloads a pipeline's test dataset from S3 into `data-test/`. |
 | `actions/nf-core-lint`, `actions/get-shards`, `actions/nf-test` | Composite actions | Building blocks of the two reusable workflows. Pipelines call the workflows, not these. |
 
-No pipeline uses these pieces yet. They migrate one at a time:
-`copy-test-data` → `linting.yml` → `nf-test.yml`.
+No pipeline uses these pieces yet. They migrate one at a time: see the
+[migration plan](docs/migration-plan.md).
 
 ## How it fits together
 
@@ -168,7 +168,7 @@ Secrets: list them, or "none". Callers pass secrets with `secrets: inherit`.
 
 ## Using a shared piece
 
-Callers pin by full commit SHA, with the release tag in a comment, so Dependabot can open bump PRs.
+Callers pin by full commit SHA, with the release tag in a comment, so Dependabot can update them later.
 
 A composite action is a step:
 
@@ -232,7 +232,8 @@ lint:
     - .github/actions/nf-test/action.yml
 ```
 
-The caller repo needs `package-ecosystem: github-actions` in its `dependabot.yml`.
+Callers update the pinned version by hand until this repo reaches `v1.0.0`. After that, they add a
+`dependabot.yml` with `package-ecosystem: github-actions`, limited to this repo.
 
 ## Versioning
 
