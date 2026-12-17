@@ -24,6 +24,80 @@ This repo holds only CI plumbing. Tests (`*.nf.test`, snapshots, fixtures), `nf-
 No pipeline uses these pieces yet. They migrate one at a time:
 `copy-test-data` → `linting.yml` → `nf-test.yml`.
 
+## How it fits together
+
+### Who calls what
+
+Once a pipeline has migrated, its two workflow files only call the shared ones:
+
+```text
+ PIPELINE REPO                            NF-PIPELINE-CI (this repo)
+ keeps its triggers, tests,
+ snapshots and configs                    workflows              actions
+
+ .github/workflows/
+ ├── linting.yml ───────── calls ───────> linting.yml
+ │                                        ├── pre-commit
+ │                                        └── nf-core ─────────> nf-core-lint
+ │
+ └── nf-test.yml ───────── calls ───────> nf-test.yml
+                                          ├── nf-test-changes ─> get-shards
+                                          ├── nf-test ─────────> copy-test-data
+                                          │                └───> nf-test
+                                          └── confirm-pass
+```
+
+`nf-test` names both a workflow and an action: the workflow (`.github/workflows/nf-test.yml`)
+organizes the jobs, and the action (`actions/nf-test`) runs the tests inside one job.
+
+### Inside `nf-test.yml`
+
+```text
+ ┌──────────────────────────────────────────────────────────┐
+ │ JOB nf-test-changes                                      │
+ │   get-shards: which tests does the PR affect?            │
+ │               how many parallel jobs (shards)?           │
+ └────────────┬────────────────────────────────┬────────────┘
+              │ 1 shard or more                │ 0 shards
+              v                                │ (nothing to test)
+ ┌─────────────────────────────────────────┐   │
+ │ JOB nf-test                             │   │
+ │ one per shard x Nextflow version        │   │
+ │         x profile (6 at most by default)│   │
+ │                                         │   │
+ │   1. copy-test-data  (S3 -> data-test/) │   │
+ │   2. disk cleanup    (only if < 50 GB)  │   │
+ │   3. nf-test                            │   │
+ │      ├── install Nextflow and nf-test   │   │
+ │      ├── fetch-plugins.sh (retries)     │   │
+ │      ├── run the tests                  │   │
+ │      └── write the results table        │   │
+ │   4. warn if latest-everything failed   │   │
+ └────────────┬────────────────────────────┘   │
+              v                                v
+ ┌──────────────────────────────────────────────────────────┐
+ │ JOB confirm-pass: one overall result, green or red       │
+ └──────────────────────────────────────────────────────────┘
+```
+
+### How this repo tests itself
+
+On every PR here:
+
+```text
+ actionlint.yml ────────────> lints the workflows
+
+ self-test.yml
+ ├── copy-test-data ────────> a real dataset, plus two bad paths that must fail
+ ├── linting ───────────────> linting.yml on cnv-post-processing
+ ├── nf-core-lint-failures ─> two broken pipelines that must fail
+ ├── nf-test ───────────────> nf-test.yml on a few seq-data-validation tests
+ ├── get-shards-failures ───> a path without tests, which must fail
+ ├── nf-test-failures ──────> broken tests that must fail
+ │
+ └── confirm-pass <── waits for all six
+```
+
 ## Inputs
 
 ### `actions/copy-test-data` (composite action)
